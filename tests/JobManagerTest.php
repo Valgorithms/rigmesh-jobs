@@ -215,6 +215,41 @@ final class JobManagerTest extends TestCase
         self::assertSame('operator stopped remote worker', $synced['cancel_reason']);
     }
 
+    public function testExecutionParamsPreserveUserPathsWithoutLeakingInSummaryOrPersistence(): void
+    {
+        $dir = $this->makeTempDir();
+        $stateFile = $dir . DIRECTORY_SEPARATOR . 'jobs.json';
+        $mgr = new JobManager($stateFile);
+
+        $rawParams = [
+            'command' => ['/home/alice/.local/php86/bin/php', '-v'],
+            'win_tool' => 'C:\\Users\\alice\\tools\\php.exe',
+            'api_key' => 'super-secret-value',
+        ];
+        $submitted = $mgr->submit('build.run', params: $rawParams, jobId: 'job_exec_params', nowUnix: 100);
+
+        self::assertSame('/home/[REDACTED_USER]/.local/php86/bin/php', $submitted['params']['command'][0]);
+        self::assertSame('C:\\Users\\[REDACTED_USER]\\tools\\php.exe', $submitted['params']['win_tool']);
+        self::assertSame('[REDACTED]', $submitted['params']['api_key']);
+
+        $persisted = (string) file_get_contents($stateFile);
+        self::assertStringNotContainsString('alice', $persisted);
+        self::assertStringNotContainsString('super-secret-value', $persisted);
+
+        $execParams = $mgr->executionParams('job_exec_params');
+        self::assertSame('/home/alice/.local/php86/bin/php', $execParams['command'][0]);
+        self::assertSame('C:\\Users\\alice\\tools\\php.exe', $execParams['win_tool']);
+        self::assertSame('super-secret-value', $execParams['api_key']);
+
+        $mgr->start('job_exec_params', 'local', nowUnix: 101);
+        self::assertSame('/home/alice/.local/php86/bin/php', $mgr->executionParams('job_exec_params')['command'][0]);
+
+        $mgr->complete('job_exec_params', ['ok' => true], nowUnix: 102);
+        $afterComplete = $mgr->executionParams('job_exec_params');
+        self::assertSame('/home/[REDACTED_USER]/.local/php86/bin/php', $afterComplete['command'][0]);
+        self::assertSame('[REDACTED]', $afterComplete['api_key']);
+    }
+
     private function makeTempDir(): string
     {
         $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'rigmesh-jobs-test-' . bin2hex(random_bytes(6));

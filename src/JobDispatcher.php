@@ -187,7 +187,7 @@ final class JobDispatcher
         $this->running[$jobId] = true;
         $this->jobs->start($jobId, $this->localPeerId);
 
-        $context = $this->buildContext($job);
+        $context = $this->buildContext($job, $this->jobs->executionParams($jobId));
 
         try {
             $promise = $runner->execute($context);
@@ -242,13 +242,14 @@ final class JobDispatcher
 
     /**
      * @param array<string, mixed> $job
+     * @param array<string, mixed>|null $paramsOverride
      */
-    private function buildContext(array $job): JobExecutionContext
+    private function buildContext(array $job, ?array $paramsOverride = null): JobExecutionContext
     {
         return new JobExecutionContext(
             jobId: (string) $job['job_id'],
             workloadId: (string) $job['workload_id'],
-            params: is_array($job['params'] ?? null) ? $job['params'] : [],
+            params: $paramsOverride ?? (is_array($job['params'] ?? null) ? $job['params'] : []),
             timeoutSeconds: (int) ($job['timeout_seconds'] ?? JobManager::DEFAULT_TIMEOUT_SECONDS),
             heartbeatTimeoutSeconds: (int) ($job['heartbeat_timeout_seconds'] ?? 0),
             submittedByPeer: (string) ($job['submitted_by_peer'] ?? 'local-ipc'),
