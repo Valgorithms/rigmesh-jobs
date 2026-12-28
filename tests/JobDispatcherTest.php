@@ -181,4 +181,61 @@ final class JobDispatcherTest extends TestCase
         self::assertTrue($cancelFired);
         self::assertSame(JobManager::STATE_CANCELED, $jobs->status('job_stop_me')['state'] ?? null);
     }
+
+    public function testLocalRunnerReceivesUnsanitizedExecutionParamsWhileRemoteGetsSanitized(): void
+    {
+        $loop = new StreamSelectLoop();
+        $jobs = new JobManager();
+        $registry = new RunnerRegistry();
+        $seenLocal = null;
+        $seenRemote = null;
+
+        $registry->register('local.build', new CallableJobRunner(static function (JobExecutionContext $ctx) use (&$seenLocal): PromiseInterface {
+            $seenLocal = $ctx->params;
+            $deferred = new Deferred();
+            $deferred->resolve(['ok' => true]);
+
+            return $deferred->promise();
+        }));
+
+        $forwarder = new class ($seenRemote) implements RemoteJobForwarderInterface {
+            /** @param array<string, mixed>|null $seenRemote */
+            public function __construct(private ?array &$seenRemote)
+            {
+            }
+
+            public function canDispatch(string $workloadId, ?string $targetPeer = null): ?string
+            {
+                return $workloadId === 'remote.build' ? 'peer_worker' : null;
+            }
+
+            public function dispatch(string $targetPeerId, JobExecutionContext $context): PromiseInterface
+            {
+                $this->seenRemote = $context->params;
+                $deferred = new Deferred();
+                $deferred->resolve(['ok' => true]);
+
+                return $deferred->promise();
+            }
+        };
+
+        $dispatcher = new JobDispatcher($jobs, $registry, $loop, $forwarder, localPeerId: 'peer_local', maxConcurrency: 2);
+        $dispatcher->start();
+
+        $params = [
+            'command' => ['/home/alice/.local/php86/bin/php', '-v'],
+            'api_key' => 'secret-123',
+        ];
+        $jobs->submit('local.build', params: $params, jobId: 'job_local_raw');
+        $jobs->submit('remote.build', params: $params, jobId: 'job_remote_sanitized');
+
+        $loop->addTimer(0.1, static fn () => $loop->stop());
+        $loop->run();
+        $dispatcher->stop();
+
+        self::assertSame('/home/alice/.local/php86/bin/php', $seenLocal['command'][0] ?? null);
+        self::assertSame('/home/[REDACTED_USER]/.local/php86/bin/php', $jobs->status('job_local_raw')['params']['command'][0] ?? null);
+        self::assertSame('/home/[REDACTED_USER]/.local/php86/bin/php', $seenRemote['command'][0] ?? null);
+        self::assertSame('[REDACTED]', $seenRemote['api_key'] ?? null);
+    }
 }

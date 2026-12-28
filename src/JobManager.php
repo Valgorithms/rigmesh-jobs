@@ -58,6 +58,14 @@ final class JobManager
     /** @var array<string, array<string, mixed>> */
     private array $jobs = [];
 
+    /**
+     * Unsanitized in-memory execution params for queued/running local jobs.
+     * Never persisted to disk and never exposed in job summaries.
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    private array $executionParams = [];
+
     /** @var array<string, list<callable(array<string, mixed>): void>> */
     private array $cancelCallbacks = [];
 
@@ -229,6 +237,7 @@ final class JobManager
         }
 
         $this->jobs[$id] = $job;
+        $this->executionParams[$id] = $params;
         $this->pruneIfNeeded();
         $this->persist();
 
@@ -353,9 +362,10 @@ final class JobManager
         $this->persist();
 
         if ($fireCancel) {
+            unset($this->executionParams[$jobId]);
             $this->invokeCancelCallbacks($jobId, $summary);
         } elseif (self::isTerminalState((string) $job['state'])) {
-            unset($this->cancelCallbacks[$jobId]);
+            unset($this->cancelCallbacks[$jobId], $this->executionParams[$jobId]);
         }
 
         return $summary;
@@ -402,7 +412,7 @@ final class JobManager
         $job['finished_at_unix'] = $now;
         $job['updated_at_unix'] = $now;
         $job['result_summary'] = self::sanitizeMetadata($resultSummary);
-        unset($this->cancelCallbacks[$jobId]);
+        unset($this->cancelCallbacks[$jobId], $this->executionParams[$jobId]);
 
         $summary = $this->summary($job);
         $this->persist();
@@ -426,7 +436,7 @@ final class JobManager
         $job['finished_at_unix'] = $now;
         $job['updated_at_unix'] = $now;
         $job['error'] = self::sanitizeLine($error !== '' ? $error : 'Job failed.');
-        unset($this->cancelCallbacks[$jobId]);
+        unset($this->cancelCallbacks[$jobId], $this->executionParams[$jobId]);
 
         $summary = $this->summary($job);
         $this->persist();
@@ -476,6 +486,7 @@ final class JobManager
         $this->pushLogEntry($job, "Canceled: {$sanitizedReason}", 'warn', $now);
 
         $summary = $this->summary($job);
+        unset($this->executionParams[$jobId]);
         $this->persist();
         $this->invokeCancelCallbacks($jobId, $summary);
 
@@ -520,6 +531,7 @@ final class JobManager
             $job['error'] = $error;
             $this->pushLogEntry($job, $error, 'error', $now);
             $timedOutIds[] = $id;
+            unset($this->executionParams[$id]);
             $summaries[$id] = $this->summary($job);
         }
         unset($job);
@@ -652,6 +664,25 @@ final class JobManager
         }
 
         return $this->summary($this->jobs[$jobId]);
+    }
+
+    /**
+     * Return raw (unsanitized) in-memory execution params for a queued/running local job,
+     * falling back to the sanitized persisted params once terminal or after a disk reload.
+     *
+     * @return array<string, mixed>
+     */
+    public function executionParams(string $jobId): array
+    {
+        $id = self::validateJobId($jobId);
+        if (!isset($this->jobs[$id])) {
+            throw new RuntimeException("Job '{$id}' not found.");
+        }
+        if (array_key_exists($id, $this->executionParams)) {
+            return $this->executionParams[$id];
+        }
+
+        return is_array($this->jobs[$id]['params'] ?? null) ? $this->jobs[$id]['params'] : [];
     }
 
     /**
@@ -818,7 +849,7 @@ final class JobManager
             if ($dropId === null) {
                 break;
             }
-            unset($this->jobs[$dropId], $this->cancelCallbacks[$dropId]);
+            unset($this->jobs[$dropId], $this->cancelCallbacks[$dropId], $this->executionParams[$dropId]);
         }
     }
 
@@ -869,6 +900,11 @@ final class JobManager
                 $loaded[$id] = $job;
             }
             $this->jobs = $loaded;
+            foreach (array_keys($this->executionParams) as $id) {
+                if (!isset($loaded[$id]) || self::isTerminalState((string) $loaded[$id]['state'])) {
+                    unset($this->executionParams[$id]);
+                }
+            }
         } catch (JsonException $e) {
             throw new RuntimeException('Failed to parse job state file.', 0, $e);
         } finally {

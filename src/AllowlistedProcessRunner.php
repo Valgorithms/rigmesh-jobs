@@ -11,6 +11,7 @@ use React\Promise\PromiseInterface;
 use RuntimeException;
 use Throwable;
 use Valgorithms\Rigmesh\Protocol\Enum\Provenance;
+use Valgorithms\Rigmesh\Protocol\Privacy\PrivacySanitizer;
 
 use function React\Promise\reject;
 
@@ -61,23 +62,36 @@ final class AllowlistedProcessRunner implements JobRunnerInterface
         @touch($stderrFile);
 
         $pipes = [];
-        $proc = @proc_open(
-            $argv,
-            [
-                0 => ['pipe', 'r'],
-                1 => ['file', $stdoutFile, 'ab'],
-                2 => ['file', $stderrFile, 'ab'],
-            ],
-            $pipes,
-            $cwd,
-            $env,
-            ['bypass_shell' => true],
-        );
+        $spawnError = null;
+        set_error_handler(static function (int $errno, string $errstr) use (&$spawnError): bool {
+            $spawnError = $errstr;
+
+            return true;
+        });
+        try {
+            $proc = proc_open(
+                $argv,
+                [
+                    0 => ['pipe', 'r'],
+                    1 => ['file', $stdoutFile, 'ab'],
+                    2 => ['file', $stderrFile, 'ab'],
+                ],
+                $pipes,
+                $cwd,
+                $env,
+                ['bypass_shell' => true],
+            );
+        } finally {
+            restore_error_handler();
+        }
 
         if (!is_resource($proc)) {
             $this->cleanupTempDir($tempDir);
+            $detail = is_string($spawnError) && trim($spawnError) !== ''
+                ? ' (' . PrivacySanitizer::sanitizeString(trim($spawnError)) . ')'
+                : '';
 
-            return reject(new RuntimeException('Failed to spawn executable: ' . basename($argv[0])));
+            return reject(new RuntimeException('Failed to spawn executable: ' . basename($argv[0]) . $detail));
         }
 
         if (isset($pipes[0]) && is_resource($pipes[0])) {
