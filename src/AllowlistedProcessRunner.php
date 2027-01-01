@@ -308,23 +308,33 @@ final class AllowlistedProcessRunner implements JobRunnerInterface
      */
     private function killProcessTree($proc, int $pid): void
     {
-        if (PHP_OS_FAMILY === 'Windows' && $pid > 0) {
-            $pipes = [];
-            $killer = @proc_open(
-                ['taskkill', '/PID', (string) $pid, '/T', '/F'],
-                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-                $pipes,
-                null,
-                null,
-                ['bypass_shell' => true],
-            );
-            if (is_resource($killer)) {
-                foreach ($pipes as $pipe) {
-                    if (is_resource($pipe)) {
-                        fclose($pipe);
+        if (PHP_OS_FAMILY === 'Windows') {
+            if ($pid > 0) {
+                $pipes = [];
+                $killer = @proc_open(
+                    ['taskkill', '/PID', (string) $pid, '/T', '/F'],
+                    [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                    $pipes,
+                    null,
+                    null,
+                    ['bypass_shell' => true],
+                );
+                if (is_resource($killer)) {
+                    foreach ($pipes as $pipe) {
+                        if (is_resource($pipe)) {
+                            fclose($pipe);
+                        }
                     }
+                    proc_close($killer);
                 }
-                proc_close($killer);
+            }
+            // Always terminate via the open Win32 process handle as a direct fallback
+            // so proc_close() never blocks the ReactPHP event loop if taskkill fails.
+            if (is_resource($proc)) {
+                $st = @proc_get_status($proc);
+                if (($st['running'] ?? false) === true) {
+                    @proc_terminate($proc);
+                }
             }
 
             return;
